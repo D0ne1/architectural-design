@@ -1,0 +1,126 @@
+@startuml sequence
+title ВИ-05 [ФТ-05] «Купить навык / снаряжение»: покупка и подтверждение оплаты
+skinparam ParticipantPadding 8
+skinparam BoxPadding 6
+skinparam sequenceMessageAlign center
+skinparam maxMessageSize 160
+
+participant "Игровой клиент\n[SPA]" as C
+participant "API Gateway\n[Envoy]" as GW
+participant "ShopController\n[Controller]" as CT
+participant "ShopService\n[Application Service]" as S
+participant "PurchasePolicy\n[Domain Service]" as P
+participant "Purchase\n[Domain Model]" as D
+participant "PurchaseRepository" as R
+participant "InventoryRepository" as I
+database "Platform DB\n[PostgreSQL]" as DB
+participant "PaymentClient\n[Integration]" as PC
+participant "Платёжный провайдер\n[External]" as PR
+participant "EventPublisher\n[Events]" as EP
+queue "Брокер сообщений\n[RabbitMQ]" as MQ
+
+== Фаза 1. Создание покупки ==
+C -> GW : POST /shop/purchases {itemId}
+GW -> CT : POST /shop/purchases (x-player-id, {itemId})
+CT -> S : startPurchase(playerId, itemId)
+S -> S : catalog.find(itemId) : Item
+alt предмет не найден
+    S --> CT : DomainError(ITEM_NOT_FOUND)
+    CT --> GW : 404 {error: ITEM_NOT_FOUND}
+    GW --> C : 404
+else предмет найден
+    loop для каждого правила допуска
+        S -> P : check({playerId, item})
+        P -> I : has(playerId, itemId)
+        I -> DB : SELECT 1 FROM inventory_items WHERE player_id = ? AND item_id = ?
+        DB --> I : строка / пусто
+        I --> P : boolean
+        P --> S : ok либо DomainError
+    end
+    alt предмет уже куплен и не повторяемый
+        S --> CT : DomainError(ALREADY_OWNED)
+        CT --> GW : 409 {error: ALREADY_OWNED}
+        GW --> C : 409
+    else покупка допустима
+        S -> D : Purchase.create(id, playerId, item, now)
+        D --> S : purchase (PENDING)
+        S -> R : save(purchase)
+        R -> DB : INSERT INTO purchases (id, player_id, item_id, amount_minor, currency, status)
+        DB --> R : ok
+        R --> S : void
+        S -> PC : createPayment({purchaseId, amountMinor, currency})
+        PC -> PR : POST /payments {order, amount, currency}
+        alt провайдер недоступен
+            PR --> PC : timeout / 5xx
+            PC --> S : Error
+            S -> D : markFailed()
+            D --> S : purchase (FAILED)
+            S -> R : save(purchase)
+            R -> DB : UPDATE purchases SET status = 'FAILED'
+            DB --> R : ok
+            R --> S : void
+            S --> CT : DomainError(PAYMENT_UNAVAILABLE)
+            CT --> GW : 502 {error: PAYMENT_UNAVAILABLE}
+            GW --> C : 502
+        else платёж создан
+            PR --> PC : {paymentId, paymentUrl}
+            PC --> S : PaymentSession
+            S -> D : attachPayment(paymentId)
+            D --> S : void
+            S -> R : save(purchase)
+            R -> DB : INSERT INTO payments (provider_payment_id, purchase_id)
+            DB --> R : ok
+            R --> S : void
+            S --> CT : {purchaseId, paymentUrl}
+            CT --> GW : 201 {purchaseId, paymentUrl}
+            GW --> C : 201 {purchaseId, paymentUrl}
+        end
+    end
+end
+
+C -> PR : переход на paymentUrl, оплата
+PR --> C : страница результата оплаты
+
+== Фаза 2. Подтверждение оплаты (webhook) ==
+PR -> GW : POST /shop/payment-webhook {paymentId, status} + x-signature
+GW -> CT : POST /shop/payment-webhook
+CT -> CT : verifier.verify(rawBody, signature) : boolean
+alt неверная подпись
+    CT --> GW : 401 {error: INVALID_SIGNATURE}
+    GW --> PR : 401
+else подпись верна
+    CT -> S : confirmPayment(paymentId, outcome)
+    S -> R : findByPaymentId(paymentId)
+    R -> DB : SELECT ... FROM purchases JOIN payments WHERE provider_payment_id = ?
+    DB --> R : строка
+    R --> S : Purchase
+    alt outcome = declined
+        S -> D : markFailed()
+        D --> S : purchase (FAILED)
+        S -> R : save(purchase)
+        R -> DB : UPDATE purchases SET status = 'FAILED'
+        DB --> R : ok
+        R --> S : void
+    else outcome = succeeded и статус PAID
+        note over S : повторный webhook — ничего не меняем (идемпотентность)
+    else outcome = succeeded и статус PENDING
+        S -> I : add(playerId, itemId, purchaseId)
+        I -> DB : INSERT INTO inventory_items ... ON CONFLICT (purchase_id) DO NOTHING
+        DB --> I : ok
+        I --> S : void
+        S -> D : markPaid()
+        D --> S : true
+        S -> R : save(purchase)
+        R -> DB : UPDATE purchases SET status = 'PAID'
+        DB --> R : ok
+        R --> S : void
+        S -> EP : publish({type: payment.confirmed, purchaseId, playerId, itemId})
+        EP -> MQ : basic.publish (AMQP)
+        MQ --> EP : ack
+        EP --> S : void
+    end
+    S --> CT : void
+    CT --> GW : 200 {ok: true}
+    GW --> PR : 200
+end
+@enduml

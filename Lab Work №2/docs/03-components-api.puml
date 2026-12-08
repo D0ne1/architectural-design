@@ -1,0 +1,56 @@
+@startuml 03-components-api
+!include <C4/C4_Component>
+LAYOUT_WITH_LEGEND()
+title Диаграмма компонентов — контейнер Platform API
+
+Container(gateway, "API Gateway", "Envoy", "Маршрутизация и проверка JWT")
+Container(gs, "Game Server", "Rust", "Запрашивает экипировку игроков")
+ContainerDb(pdb, "Platform DB", "PostgreSQL 16", "Данные платформы")
+ContainerDb(store, "Хранилище ассетов", "S3-совместимое", "Ассеты игроков")
+ContainerQueue(broker, "Брокер сообщений", "RabbitMQ 3.13", "События платформы")
+System_Ext(payment, "Платёжный провайдер", "REST и webhooks")
+
+Container_Boundary(api, "Platform API [Node.js 20 / NestJS]") {
+    Component(accCtl, "AccountController", "Component: Controller / NestJS Controller", "Профиль после входа, жалобы на игроков, блокировка. FR-01, FR-15")
+    Component(shopCtl, "ShopController", "Component: Controller / NestJS Controller (REST, gRPC, webhook)", "Каталог, покупка, экипировка, приём webhook оплаты, отчёт о продажах. FR-05, FR-06, FR-16")
+    Component(tourCtl, "TournamentController", "Component: Controller / NestJS Controller", "Создание турнира, приглашения и ответы на них. FR-08, FR-09")
+    Component(contCtl, "ContentController", "Component: Controller / NestJS Controller", "Создание карт, оружия, правил; решения модератора. FR-11…FR-14")
+
+    Component(accSvc, "AccountService", "Component: Application Service / TypeScript", "Создание профиля, обработка жалоб, блокировка с причиной. FR-01, FR-15")
+    Component(shopSvc, "ShopService", "Component: Application Service + Domain / TypeScript", "Покупка, идемпотентная выдача предмета за 10 с, экипировка, агрегация продаж. FR-05, FR-06, FR-16")
+    Component(tourSvc, "TournamentService", "Component: Application Service + Domain / TypeScript", "Правила турнира: только по приглашению, до 64 участников. FR-08, FR-09")
+    Component(contSvc, "ContentService", "Component: Application Service + Domain / TypeScript", "Проверка формата и размера, жизненный цикл: черновик → на проверке → опубликован / отклонён. FR-11…FR-14")
+
+    Component(repo, "PlatformRepository", "Component: Repository / TypeORM", "Доступ к аккаунтам, покупкам, инвентарю, турнирам, метаданным контента")
+    Component(payCli, "PaymentClient", "Component: Integration / HTTP-клиент, проверка подписи webhook", "Создание платежа и проверка статуса. FR-05")
+    Component(s3Cli, "ObjectStorageClient", "Component: Integration / AWS SDK S3", "Загрузка и выдача ассетов игроков. FR-11…FR-13")
+    Component(pub, "EventPublisher", "Component: Events / amqplib", "Публикует события: платёж подтверждён, приглашение, контент решён")
+}
+
+Rel(gateway, accCtl, "Запросы аккаунта", "HTTP/REST")
+Rel(gateway, shopCtl, "Запросы магазина и webhook оплаты", "HTTP/REST")
+Rel(gateway, tourCtl, "Запросы турниров", "HTTP/REST")
+Rel(gateway, contCtl, "Запросы контента и модерации", "HTTP/REST")
+Rel(gs, shopCtl, "Получает экипировку игроков", "gRPC")
+
+Rel(accCtl, accSvc, "Вызывает", "in-process")
+Rel(shopCtl, shopSvc, "Вызывает", "in-process")
+Rel(tourCtl, tourSvc, "Вызывает", "in-process")
+Rel(contCtl, contSvc, "Вызывает", "in-process")
+
+Rel(accSvc, repo, "Читает и пишет", "in-process")
+Rel(shopSvc, repo, "Читает и пишет", "in-process")
+Rel(tourSvc, repo, "Читает и пишет", "in-process")
+Rel(contSvc, repo, "Читает и пишет", "in-process")
+
+Rel(shopSvc, payCli, "Создаёт платёж", "in-process")
+Rel(contSvc, s3Cli, "Сохраняет и читает ассеты", "in-process")
+Rel(shopSvc, pub, "Публикует «платёж подтверждён»", "in-process")
+Rel(tourSvc, pub, "Публикует «приглашение»", "in-process")
+Rel(contSvc, pub, "Публикует «контент решён»", "in-process")
+
+Rel(repo, pdb, "SQL-запросы", "SQL, TCP")
+Rel(payCli, payment, "Создание платежа", "HTTPS/REST")
+Rel(s3Cli, store, "Объекты", "S3 API, HTTPS")
+Rel(pub, broker, "Публикация", "AMQP")
+@enduml

@@ -1,0 +1,61 @@
+@startuml 02-containers
+!include <C4/C4_Container>
+LAYOUT_WITH_LEGEND()
+UpdateElementStyle(api, $bgColor="#C2410C", $fontColor="#FFFFFF", $borderColor="#7C2D12")
+title Диаграмма контейнеров — детализируемый контейнер Platform API выделен цветом
+
+Person(player, "Игрок", "Играет, покупает, создаёт контент, организует турниры")
+Person(ghost, "Гость-призрак", "Наблюдает за матчами")
+Person(staff, "Модератор / бизнес-аналитик", "Модерация, жалобы, отчёты")
+
+System_Ext(payment, "Платёжный провайдер", "Оплата и webhooks")
+System_Ext(idp, "Провайдер идентификации", "OIDC")
+System_Ext(email, "Email-сервис", "Письма")
+System_Ext(cdn, "CDN", "Клиент и ассеты")
+
+System_Boundary(sys, "Браузерная MMORPG") {
+    Container(client, "Игровой клиент", "Container: SPA / TypeScript, Babylon.js (WebGL2/WebGPU), Web Audio", "3D-графика и звук от первого лица, магазин, редакторы, чат, режим призрака")
+    Container(backoffice, "Back-office", "Container: SPA / React 18 + Vite", "Модерация контента и жалоб, отчёты о продажах")
+    Container(gateway, "API Gateway", "Container: Gateway / Envoy", "Маршрутизация, проверка JWT, лимиты запросов, приём webhooks")
+    Container(api, "Platform API", "Container: API / Node.js 20 / NestJS", "Аккаунты, магазин и инвентарь, турниры, пользовательский контент, модерация, отчёты")
+    Container(mm, "Matchmaking Service", "Container: Service / Go 1.22", "Очередь, подбор соперников по рейтингу, запуск матча, пересчёт рейтинга")
+    Container(gs, "Game Server", "Container: Game server / Rust, WebSocket / WebTransport", "Авторитативная симуляция матча, чат по радиусу, режим призрака")
+    Container(worker, "Notification Worker", "Container: Worker / Node.js 20", "Асинхронная отправка писем и приглашений по событиям")
+    ContainerQueue(broker, "Брокер сообщений", "Container: Message broker / RabbitMQ 3.13", "События: платёж подтверждён, приглашение, матч завершён")
+    ContainerDb(pdb, "Platform DB", "Container: Database / PostgreSQL 16", "Аккаунты, покупки, инвентарь, турниры, метаданные контента")
+    ContainerDb(mdb, "Match DB", "Container: Database / PostgreSQL 16", "Рейтинги и история матчей")
+    ContainerDb(cache, "Очереди и сессии", "Container: Cache / Redis 7", "Очередь подбора, присутствие игроков, сессии матчей")
+    ContainerDb(store, "Хранилище ассетов", "Container: Object storage / S3-совместимое", "Карты, модели, правила режимов от игроков")
+}
+
+Rel(player, client, "Играет и покупает", "HTTPS")
+Rel(ghost, client, "Наблюдает без регистрации", "HTTPS")
+Rel(staff, backoffice, "Модерирует, смотрит отчёты", "HTTPS")
+
+Rel(client, cdn, "Загружает клиент и ассеты", "HTTPS")
+Rel(client, gateway, "Вход, магазин, турниры, контент, очередь на матч", "HTTPS/REST, JSON")
+Rel(backoffice, gateway, "Запросы модерации и отчётов", "HTTPS/REST, JSON")
+Rel(client, gs, "Игровые действия и чат (30 тиков/с)", "WSS / WebTransport")
+
+Rel(gateway, idp, "Вход через внешний аккаунт", "OIDC, HTTPS")
+Rel(gateway, api, "Передаёт запросы платформы", "HTTP/REST")
+Rel(gateway, mm, "Постановка в очередь, статус подбора", "gRPC")
+Rel(payment, gateway, "Уведомляет об оплате", "Webhooks, HTTPS")
+
+Rel(api, payment, "Создаёт платёж", "HTTPS/REST")
+Rel(api, pdb, "Читает и пишет данные платформы", "SQL, TCP")
+Rel(api, store, "Сохраняет и читает ассеты игроков", "S3 API, HTTPS")
+Rel(api, broker, "Публикует события", "AMQP")
+
+Rel(mm, cache, "Хранит очередь подбора", "RESP, TCP")
+Rel(mm, mdb, "Рейтинги и история матчей", "SQL, TCP")
+Rel(mm, gs, "Запускает матч, получает результат", "gRPC")
+Rel(mm, broker, "Публикует «рейтинг обновлён»", "AMQP")
+
+Rel(gs, api, "Запрашивает экипировку игроков", "gRPC")
+Rel(gs, cdn, "Загружает карту матча", "HTTPS")
+Rel(gs, cache, "Присутствие игроков, зрители", "RESP, TCP")
+
+Rel(broker, worker, "Доставляет события", "AMQP")
+Rel(worker, email, "Отправляет письма", "HTTPS/REST")
+@enduml

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Магазин навыков и снаряжения</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --muted:#9aa3b2; --accent:#f97316; --ok:#22c55e; --bad:#ef4444; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f5f6f8; --card:#fff; --line:#dfe3ea; --text:#161a22; --muted:#5b6578; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:28px 16px 8px; max-width:960px; margin:0 auto; }
+  h1 { margin:0 0 4px; font-size:28px; }
+  .sub { color:var(--muted); margin:0; }
+  main { max-width:960px; margin:0 auto; padding:16px; display:grid; gap:24px; }
+  .bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .bar input { padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); width:140px; }
+  .grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; display:flex; flex-direction:column; gap:10px; }
+  .kind { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); }
+  .name { font-size:18px; font-weight:600; }
+  .price { font-size:22px; font-weight:700; }
+  .tag { align-self:flex-start; font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+  .tag.ok { color:var(--ok); border-color:var(--ok); }
+  button { cursor:pointer; border:0; border-radius:10px; padding:10px 14px; font:inherit; font-weight:600; background:var(--accent); color:#fff; }
+  button.ghost { background:transparent; color:var(--text); border:1px solid var(--line); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .panel { background:var(--card); border:1px solid var(--accent); border-radius:14px; padding:18px; display:none; gap:12px; }
+  .panel.show { display:grid; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  #toast { min-height:24px; font-weight:600; }
+  #toast.err { color:var(--bad); } #toast.ok { color:var(--ok); }
+  h2 { margin:0 0 8px; font-size:18px; }
+  #log { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; font:13px/1.5 ui-monospace,Consolas,monospace; max-height:260px; overflow:auto; white-space:pre-wrap; }
+  .s2 { color:var(--ok); } .s4 { color:var(--bad); } .s5 { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Магазин навыков и снаряжения</h1>
+  <p class="sub">ВИ-05 [ФТ-05] «Купить навык / снаряжение» — учебная витрина для проверки сценария</p>
+</header>
+<main>
+  <div class="bar">
+    <label>Игрок: <input id="player" value="p1"></label>
+    <span class="sub">Смените id, чтобы увидеть другой инвентарь</span>
+  </div>
+
+  <div id="toast"></div>
+
+  <section class="panel" id="payPanel">
+    <div><strong>Покупка создана, ожидаем оплату</strong><div class="sub" id="payInfo"></div></div>
+    <div class="row">
+      <button id="payOk">Оплатить (песочница)</button>
+      <button id="payNo" class="ghost">Отклонить платёж</button>
+      <button id="payTwice" class="ghost">Оплатить и повторить webhook</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Каталог</h2>
+    <div class="grid" id="items"></div>
+  </section>
+
+  <section>
+    <h2>Журнал запросов</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const rub = (minor, cur) => new Intl.NumberFormat('ru-RU', { style:'currency', currency:cur }).format(minor / 100);
+let current = null; // { paymentId, purchaseId }
+
+function playerId() { return $('player').value.trim() || 'p1'; }
+
+function toast(text, kind) { const t = $('toast'); t.textContent = text; t.className = kind || ''; }
+
+function log(method, path, status, body) {
+  const line = document.createElement('div');
+  line.className = 's' + String(status)[0];
+  line.textContent = `${method} ${path} → ${status}  ${JSON.stringify(body)}`;
+  $('log').prepend(line);
+}
+
+async function call(method, path, body, headers = {}) {
+  const res = await fetch(path, {
+    method, headers: { 'x-player-id': playerId(), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  log(method, path, res.status, data);
+  return { status: res.status, data };
+}
+
+async function render() {
+  const [items, inv] = await Promise.all([call('GET', '/shop/items'), call('GET', '/shop/inventory')]);
+  const owned = new Set(inv.data.itemIds);
+  $('items').innerHTML = '';
+  for (const it of items.data) {
+    const isOwned = owned.has(it.id);
+    const blocked = isOwned && !it.repeatable;
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="kind">${it.kind === 'skill' ? 'Навык' : 'Снаряжение'}</div>
+      <div class="name"></div>
+      <div class="price">${rub(it.priceMinor, it.currency)}</div>
+      <div class="tag ${isOwned ? 'ok' : ''}">${isOwned ? 'Есть в инвентаре' : 'Нет в инвентаре'}${it.repeatable ? ' · можно покупать повторно' : ''}</div>
+      <button>Купить</button>`;
+    card.querySelector('.name').textContent = it.name;
+    const btn = card.querySelector('button');
+    btn.onclick = () => buy(it.id);
+    // Кнопка не блокируется специально: сервер сам вернёт 409 (ветка alt в диаграмме).
+    if (blocked) btn.textContent = 'Купить ещё раз (покажет ошибку 409)';
+    $('items').append(card);
+  }
+}
+
+async function buy(itemId) {
+  toast('');
+  const r = await call('POST', '/shop/purchases', { itemId });
+  if (r.status !== 201) { toast(`${r.data.error}: ${r.data.message}`, 'err'); return; }
+  const paymentId = new URL(r.data.paymentUrl).pathname.split('/').pop();
+  current = { paymentId, purchaseId: r.data.purchaseId };
+  $('payInfo').textContent = `Покупка ${r.data.purchaseId}, платёж ${paymentId}`;
+  $('payPanel').classList.add('show');
+}
+
+async function pay(status, times = 1) {
+  if (!current) return;
+  let last;
+  for (let i = 0; i < times; i++) last = await call('POST', '/dev/pay', { paymentId: current.paymentId, status });
+  if (last.status === 200) toast(status === 'succeeded' ? 'Оплата подтверждена, предмет выдан' : 'Платёж отклонён', status === 'succeeded' ? 'ok' : 'err');
+  else toast(`${last.data.error}: ${last.data.message}`, 'err');
+  $('payPanel').classList.remove('show');
+  current = null;
+  render();
+}
+
+$('payOk').onclick = () => pay('succeeded');
+$('payNo').onclick = () => pay('declined');
+$('payTwice').onclick = () => pay('succeeded', 2);
+$('player').onchange = () => { $('payPanel').classList.remove('show'); toast(''); render(); };
+render();
+</script>
+</body>
+</html>

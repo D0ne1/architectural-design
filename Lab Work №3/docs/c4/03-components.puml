@@ -1,0 +1,40 @@
+@startuml 03-components
+!include <C4/C4_Component>
+LAYOUT_WITH_LEGEND()
+title Компоненты Platform API, реализованные в коде (срез ВИ-05 [ФТ-05] «Купить навык / снаряжение»)
+
+Container(gateway, "API Gateway", "Envoy", "Проверка JWT, маршрутизация, приём webhooks")
+ContainerDb(pdb, "Platform DB", "PostgreSQL 16", "purchases, payments, inventory_items, players, items")
+ContainerQueue(broker, "Брокер сообщений", "RabbitMQ 3.13", "События платформы")
+System_Ext(payment, "Платёжный провайдер", "REST и webhooks")
+
+Container_Boundary(api, "Platform API [Node.js / TypeScript]") {
+    Component(c1, "[1] ShopController", "Controller / TypeScript", "HTTP: разбор запроса, проверка подписи webhook, формирование ответа")
+    Component(c2, "[2] ShopService", "Application Service / TypeScript", "Сценарии: начать покупку, подтвердить платёж")
+    Component(c3, "[3] Purchase", "Domain Model / TypeScript", "Сущность покупки и правила смены статуса PENDING → PAID / FAILED")
+    Component(c4, "[4] PurchasePolicy", "Domain Service / TypeScript", "Правила допуска: AlreadyOwnedPolicy, PlayerNotBannedPolicy")
+    Component(c5, "[5] PurchaseRepository", "Repository / TypeScript", "Сохранение и поиск покупок (часть PlatformRepository)")
+    Component(c6, "[6] InventoryRepository", "Repository / TypeScript", "Выдача и проверка предметов инвентаря (часть PlatformRepository)")
+    Component(c7, "[7] ItemCatalog", "Repository / TypeScript", "Каталог предметов и цен")
+    Component(c8, "[8] PaymentClient", "Integration / TypeScript", "Адаптеры PaymentGateway: создание платежа у провайдера")
+    Component(c9, "[9] WebhookVerifier", "Integration / TypeScript", "Проверка HMAC-подписи webhook")
+    Component(c10, "[10] EventPublisher", "Events / TypeScript", "Публикация события payment.confirmed")
+}
+
+Rel(gateway, c1, "POST /shop/purchases, POST /shop/payment-webhook", "HTTP/REST")
+Rel(c1, c9, "Проверяет подпись", "in-process")
+Rel(c1, c2, "startPurchase, confirmPayment", "in-process")
+Rel(c2, c7, "Ищет предмет и цену", "in-process")
+Rel(c2, c4, "Проверяет допуск к покупке", "in-process")
+Rel(c2, c3, "Создаёт и меняет статус", "in-process")
+Rel(c4, c6, "Проверяет, есть ли предмет", "in-process")
+Rel(c2, c5, "Сохраняет покупку", "in-process")
+Rel(c2, c6, "Выдаёт предмет", "in-process")
+Rel(c2, c8, "Создаёт платёж", "in-process")
+Rel(c2, c10, "Публикует событие", "in-process")
+Rel(c5, pdb, "INSERT / UPDATE / SELECT purchases", "SQL, TCP")
+Rel(c6, pdb, "INSERT / SELECT inventory_items", "SQL, TCP")
+Rel(c8, payment, "Создание платежа", "HTTPS/REST")
+Rel(payment, gateway, "Уведомление об оплате", "Webhooks, HTTPS")
+Rel(c10, broker, "Публикация", "AMQP")
+@enduml

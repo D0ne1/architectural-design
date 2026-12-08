@@ -1,0 +1,46 @@
+erDiagram
+    PLAYER ||--o{ PURCHASE : "совершает"
+    ITEM ||--o{ PURCHASE : "покупается в"
+    PURCHASE ||--o| PAYMENT : "оплачивается через"
+    PURCHASE ||--o| INVENTORY_ITEM : "порождает"
+    PLAYER ||--o{ INVENTORY_ITEM : "владеет"
+    ITEM ||--o{ INVENTORY_ITEM : "хранится как"
+
+    PLAYER {
+        uuid id PK
+        varchar email UK "NOT NULL"
+        varchar display_name "NOT NULL"
+        boolean is_banned "NOT NULL, по умолчанию false"
+        timestamptz created_at "NOT NULL"
+    }
+    ITEM {
+        varchar id PK "например skill-sprint"
+        varchar name "NOT NULL"
+        varchar kind "NOT NULL, skill или gear"
+        int price_minor "NOT NULL, больше 0"
+        char3 currency "NOT NULL"
+        boolean repeatable "NOT NULL"
+    }
+    PURCHASE {
+        uuid id PK
+        uuid player_id FK "NOT NULL"
+        varchar item_id FK "NOT NULL"
+        int amount_minor "NOT NULL"
+        char3 currency "NOT NULL"
+        varchar status "NOT NULL, PENDING PAID FAILED"
+        timestamptz created_at "NOT NULL"
+    }
+    PAYMENT {
+        uuid id PK
+        uuid purchase_id FK, UK "NOT NULL"
+        varchar provider_payment_id UK "NOT NULL"
+        timestamptz created_at "NOT NULL"
+        timestamptz confirmed_at "NULL до подтверждения"
+    }
+    INVENTORY_ITEM {
+        uuid id PK
+        uuid player_id FK "NOT NULL"
+        varchar item_id FK "NOT NULL"
+        uuid purchase_id FK, UK "NOT NULL"
+        timestamptz granted_at "NOT NULL"
+    }
